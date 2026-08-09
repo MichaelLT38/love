@@ -26,7 +26,6 @@
 #include "Buffer.h"
 #include "Graphics.h"
 #include "AccelerationStructure.h"
-#include "RTSpike.h" // THROWAWAY: stage 0 ray query spike
 #include "GraphicsReadback.h"
 #include "Shader.h"
 #include "Vulkan.h"
@@ -606,23 +605,6 @@ void Graphics::present(void *screenshotCallbackdata)
 
 	if (isRenderTargetActive())
 		throw love::Exception("present cannot be called while a render target is active.");
-
-	// THROWAWAY: ray query spike, on the first present and never again.
-	//
-	// NOT during setMode, which is where it was and where it crashed. Building
-	// an acceleration structure records into getCommandBufferForDataTransfer(),
-	// which is `commandBuffers.at(currentFrame)` -- and that vector is still
-	// empty while setMode is running, so .at() threw and love reported it as
-	// "Failed to initialize graphics: invalid vector subscript".
-	//
-	// That is a property of the SPIKE's call site, not of the structures: a
-	// resource built during normal operation, which is every real one, has a
-	// frame's command buffer to record into exactly as Buffer does.
-	if (!spikeDone && getenv("LOVE_RT_SPIKE") && capabilities.features[FEATURE_RAY_QUERY])
-	{
-		spikeDone = true;
-		runRayQuerySpike(this, graphicsQueue, spikeQueueFamilyIndex);
-	}
 
 	if (!renderPassState.active && renderPassState.windowClearRequested)
 		startRenderPass();
@@ -2165,13 +2147,13 @@ void Graphics::createLogicalDevice()
 			(int)optionalInstanceExtensions.physicalDeviceProperties2,
 			(int)optionalDeviceExtensions.rayQueryUsable);
 
-	if (optionalDeviceExtensions.rayQueryUsable)
+	// Behind the debug flag: love does not narrate its startup, and
+	// getSupported().rayquery is how a game asks this question.
+	if (optionalDeviceExtensions.rayQueryUsable && isDebugEnabled())
 		::printf("[love] Vulkan ray query enabled (acceleration_structure + ray_query)\n");
 
 	vkGetDeviceQueue(device, indices.graphicsFamily.value, 0, &graphicsQueue);
 	vkGetDeviceQueue(device, indices.presentFamily.value, 0, &presentQueue);
-
-	spikeQueueFamilyIndex = indices.graphicsFamily.value;
 }
 
 void Graphics::createPipelineCache()

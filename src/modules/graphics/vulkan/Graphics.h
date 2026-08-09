@@ -460,9 +460,6 @@ private:
 	bool transitionColorDepthLayouts = false;
 	VmaAllocator vmaAllocator = VK_NULL_HANDLE;
 
-	// THROWAWAY: only the ray query spike reads these. See RTSpike.h.
-	uint32_t spikeQueueFamilyIndex = 0;
-	bool spikeDone = false;
 	StrongRef<love::graphics::Buffer> defaultVertexBuffer;
 	StrongRef<StreamBuffer> localUniformBuffer;
 	// functions that need to be called to cleanup objects that were needed for rendering a frame.

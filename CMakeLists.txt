@@ -705,8 +705,6 @@ else()
 		src/modules/graphics/vulkan/VulkanWrapper.h
 		src/modules/graphics/vulkan/AccelerationStructure.h
 		src/modules/graphics/vulkan/AccelerationStructure.cpp
-		src/modules/graphics/vulkan/RTSpike.h
-		src/modules/graphics/vulkan/RTSpike.cpp
 	)
 	target_link_libraries(love_graphics_vulkan PUBLIC
 		lovedep::SDL
