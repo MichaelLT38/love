@@ -30,6 +30,7 @@ love::Type AccelerationStructure::type("AccelerationStructure", &Object::type);
 
 AccelerationStructure::AccelerationStructure(const Settings &settings)
 	: level(settings.level)
+	, updatable(settings.updatable)
 {
 }
 

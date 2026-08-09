@@ -507,7 +507,17 @@ void Shader::applyAccelerationStructure(const UniformInfo *info, int i, love::gr
 
 	size_t index = (size_t)info->bindingStartIndex + i;
 	if (index < descriptorAccelerationStructures.size())
-		descriptorAccelerationStructures[index] = (VkAccelerationStructureKHR)structure->getHandle();
+	{
+		VkAccelerationStructureKHR as = (VkAccelerationStructureKHR)structure->getHandle();
+		// Without the dirty flag a shader that already has a descriptor set
+		// keeps tracing the OLD structure -- the cache test at dispatch time
+		// only rebuilds the set when something says it changed.
+		if (descriptorAccelerationStructures[index] != as)
+		{
+			descriptorAccelerationStructures[index] = as;
+			resourceDescriptorsDirty = true;
+		}
+	}
 }
 
 void Shader::buildLocalUniforms(spirv_cross::Compiler &comp, const spirv_cross::SPIRType &type, size_t baseoff, const std::string &basename)

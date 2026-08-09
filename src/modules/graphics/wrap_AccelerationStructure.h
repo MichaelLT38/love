@@ -30,6 +30,12 @@ namespace graphics
 {
 
 AccelerationStructure *luax_checkaccelerationstructure(lua_State *L, int idx);
+
+// Parses one top-level instance table: { structure | [1] = blas,
+// transform = {12 numbers, row-major 3x4}, customindex = n, mask = n }.
+// Shared by love.graphics.newAccelerationStructure and TopLevel:update.
+void luax_checkasinstance(lua_State *L, int idx, AccelerationStructure::Instance &inst);
+
 extern "C" int luaopen_accelerationstructure(lua_State *L);
 
 } // graphics

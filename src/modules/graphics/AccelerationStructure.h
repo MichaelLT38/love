@@ -122,12 +122,43 @@ public:
 	struct Settings
 	{
 		Level level = LEVEL_BOTTOM;
+
+		// Updatable structures may be refit in place after they are built --
+		// update() for a top level whose instances moved, refit() for a bottom
+		// level whose vertex buffer contents changed. Costs retained scratch
+		// memory and a slightly less optimal structure, so it is opt-in.
+		bool updatable = false;
+
+		// Compacted structures are rebuilt into the size they actually needed,
+		// which is typically well under the conservative build-time estimate.
+		// Bottom level only, incompatible with updatable, and it stalls the
+		// queue once at creation -- a load-time cost for a lifetime of smaller
+		// structures.
+		bool compact = false;
+
 		std::string debugName;
 	};
 
 	virtual ~AccelerationStructure();
 
 	Level getLevel() const { return level; }
+	bool isUpdatable() const { return updatable; }
+
+	/**
+	 * Refit a TOP-level structure to new instance data, in place. The instance
+	 * count must match the count it was built with -- a refit rearranges what
+	 * exists, it cannot add or remove. Requires Settings.updatable.
+	 **/
+	virtual void update(const std::vector<Instance> &instances) = 0;
+
+	/**
+	 * Refit a BOTTOM-level structure after the contents of its vertex (or
+	 * index) buffer changed. Topology must be unchanged: same buffers, same
+	 * counts, moved vertices. Any top-level structure referencing this one
+	 * should be update()d or rebuilt afterwards, or its bounds go stale.
+	 * Requires Settings.updatable.
+	 **/
+	virtual void refit() = 0;
 
 	/**
 	 * The backend handle. VkAccelerationStructureKHR on Vulkan.
@@ -148,6 +179,7 @@ protected:
 	AccelerationStructure(const Settings &settings);
 
 	Level level;
+	bool updatable;
 
 }; // AccelerationStructure
 

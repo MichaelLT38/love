@@ -61,6 +61,9 @@ public:
 	ptrdiff_t getHandle() const override { return (ptrdiff_t) handle; }
 	size_t getSize() const override { return structureSize; }
 
+	void update(const std::vector<Instance> &instances) override;
+	void refit() override;
+
 	// A structure cannot rebuild itself: its triangles live in Buffers the
 	// caller owns and may already have released. So a device loss invalidates
 	// it, and the app rebuilds -- said plainly here rather than by silently
@@ -90,7 +93,21 @@ private:
 	// is assembled -- everything from the size query onward is identical, and
 	// two copies of it is two places for a scratch buffer to be forgotten.
 	void buildFrom(VkAccelerationStructureBuildGeometryInfoKHR &buildInfo,
-		uint32_t primitiveCount);
+		const std::vector<uint32_t> &primitiveCounts);
+
+	// Rebuild the structure into the size it actually needed: query the
+	// compacted size (which requires the build to have EXECUTED, so this
+	// submits and waits), then copy-compact into fresh storage and retire the
+	// original. Called from the bottom-level constructor when asked.
+	void compactNow();
+
+	// The shared tail of update() and refit(): optionally rewrite the instance
+	// buffer in-queue (so it cannot race a still-executing earlier build),
+	// then re-record the build in UPDATE mode over the saved geometry, fenced
+	// on both sides. instanceData is null for a bottom-level refit.
+	void recordUpdate(const void *instanceData, VkDeviceSize instanceBytes);
+
+	static VkAccelerationStructureInstanceKHR convertInstance(const Instance &inst);
 
 	void destroy();
 
@@ -101,12 +118,32 @@ private:
 	size_t structureSize = 0;
 
 	OwnedBuffer storage;
+	// Retained only for updatable structures (a refit needs scratch again);
+	// a static structure's scratch is queued for destruction as soon as the
+	// build is recorded.
 	OwnedBuffer scratch;
+	VkDeviceAddress scratchAddress = 0;
 	// Top level only: the instance array the build reads. Kept alive for the
 	// object's lifetime rather than freed after the build, because a refit
 	// reads it again and freeing it is the kind of thing that works until the
 	// first time anything moves.
 	OwnedBuffer instanceBuffer;
+
+	// What recordUpdate() needs to replay the build: the geometry
+	// descriptions (device addresses inside stay valid because the inputs are
+	// retained below) and per-geometry primitive counts, which an update may
+	// not change.
+	std::vector<VkAccelerationStructureGeometryKHR> savedGeometries;
+	std::vector<uint32_t> savedPrimCounts;
+	VkAccelerationStructureTypeKHR savedType = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+	VkBuildAccelerationStructureFlagsKHR buildFlags = 0;
+	bool wantCompact = false;
+
+	// The structure reads these after this call returns -- the build when the
+	// command buffer executes, every refit again. Retaining them makes "the
+	// caller freed the vertex buffer" a non-event instead of a device fault.
+	std::vector<StrongRef<love::graphics::Buffer>> inputBuffers;
+	std::vector<StrongRef<love::graphics::AccelerationStructure>> blasRefs;
 
 }; // AccelerationStructure
 
