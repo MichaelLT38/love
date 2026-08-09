@@ -560,6 +560,16 @@ static Shader::EntryPoint getComputeEntryPoint(const std::string &src, const std
 	return Shader::ENTRYPOINT_NONE;
 }
 
+// Opt-in for hardware ray queries: `#pragma rayquery`.
+//
+// Unlike `#pragma language`, this is matched anywhere in the source rather
+// than only at the top, because a shader that wants ray queries also needs
+// `#pragma language glsl4` and only one of the two can be first.
+static bool getUsesRayQuery(const std::string &src, const std::vector<Range> &comments)
+{
+	return regexSearch(src, "#pragma\\s+rayquery", comments);
+}
+
 } // glsl
 
 static_assert(sizeof(Shader::BuiltinUniformData) == sizeof(float) * 4 * 12, "Update the array in wrap_GraphicsShader.lua if this changes.");
@@ -579,6 +589,7 @@ Shader::SourceInfo Shader::getSourceInfo(const std::string &src)
 	info.stages[SHADERSTAGE_VERTEX] = glsl::getVertexEntryPoint(src, comments);
 	info.stages[SHADERSTAGE_PIXEL] = glsl::getPixelEntryPoint(src, comments, info.usesMRT);
 	info.stages[SHADERSTAGE_COMPUTE] = glsl::getComputeEntryPoint(src, comments);
+	info.usesRayQuery = glsl::getUsesRayQuery(src, comments);
 	if (info.stages[SHADERSTAGE_COMPUTE])
 		info.language = LANGUAGE_GLSL4;
 	return info;
@@ -595,6 +606,12 @@ std::string Shader::createShaderStageCode(Graphics *gfx, ShaderStageType stage, 
 	if (stage == SHADERSTAGE_COMPUTE && info.language != LANGUAGE_GLSL4)
 		throw love::Exception("Compute shaders must use GLSL 4.");
 
+	if (info.usesRayQuery && info.language != LANGUAGE_GLSL4)
+		throw love::Exception("Ray query shaders must use GLSL 4 (add '#pragma language glsl4').");
+
+	if (info.usesRayQuery && gles)
+		throw love::Exception("Ray query shaders are not supported in OpenGL ES.");
+
 	if (checksystemfeatures)
 	{
 		const auto &features = gfx->getCapabilities().features;
@@ -604,6 +621,9 @@ std::string Shader::createShaderStageCode(Graphics *gfx, ShaderStageType stage, 
 
 		if (info.language == LANGUAGE_GLSL4 && !features[Graphics::FEATURE_GLSL4])
 			throw love::Exception("GLSL 4 shaders are not supported on this system.");
+
+		if (info.usesRayQuery && !features[Graphics::FEATURE_RAY_QUERY])
+			throw love::Exception("Ray query shaders are not supported on this system (love.graphics.getSupported() 'rayquery' is false).");
 	}
 
 	Language lang = info.language;
@@ -612,22 +632,31 @@ std::string Shader::createShaderStageCode(Graphics *gfx, ShaderStageType stage, 
 
 	std::stringstream ss;
 
-	ss << (gles ? glsl::versions[lang].glsles : glsl::versions[lang].glsl) << "\n";
-
-	// FINDING, KEPT BECAUSE IT COSTS NOTHING AND IS EASY TO REDISCOVER THE HARD WAY:
-	//
-	// A user's #extension directive in a shader is silently INEFFECTIVE. GLSL
+	// A shader's own #extension directive would be silently INEFFECTIVE: GLSL
 	// requires one before any non-preprocessor token, and `code` is appended at
 	// the very bottom of this function -- after global_syntax, the stage header,
 	// the uniforms and the helper functions, all of which are tokens. glslang
 	// warns and carries on with the extension disabled, and love parses with
-	// EShMsgSuppressWarnings, so the warning is swallowed as well. The author
-	// sees the extension's own types as "undeclared identifier" and nothing
-	// explaining why.
+	// EShMsgSuppressWarnings, so the warning is swallowed too; the author sees
+	// the extension's types as "undeclared identifier" and nothing explaining
+	// why. So love emits the directive here, on the author's behalf, in the one
+	// place where it can still take effect.
 	//
-	// Hoisting the directives up here is the obvious fix and is NOT sufficient
-	// on its own -- it needs the shader validation client sorted out first. See
-	// the note in ShaderStage.cpp.
+	// The version bump is needed as well. glslang gates the rayQueryEXT type on
+	// `version >= 460` on top of the extension (Scan.cpp, case RAYQUERYEXT), and
+	// love's GLSL4 is 430. This is why the bump is opt-in rather than applied to
+	// all of GLSL4: #version 460 core asks for OpenGL 4.6, while love's
+	// FEATURE_GLSL4 only promises 4.3.
+	if (info.usesRayQuery)
+	{
+		ss << "#version 460 core\n";
+		ss << "#extension GL_EXT_ray_query : require\n";
+		ss << "#define LOVE_RAY_QUERY 1\n";
+	}
+	else
+	{
+		ss << (gles ? glsl::versions[lang].glsles : glsl::versions[lang].glsl) << "\n";
+	}
 
 	if (isGammaCorrect())
 		ss << "#define LOVE_GAMMA_CORRECT 1\n";
@@ -1648,6 +1677,14 @@ bool Shader::validateInternal(StrongRef<ShaderStage> stages[], std::string &err,
 		reflection.allUniforms[kvp.first] = &kvp.second;
 
 	for (auto &kvp : reflection.storageTextures)
+		reflection.allUniforms[kvp.first] = &kvp.second;
+
+	// Acceleration structures belong here for the same reason as everything
+	// above: allUniforms is what the backends walk to build a descriptor set
+	// layout. Leaving them out does not produce a missing-uniform error, it
+	// produces a pipeline whose layout disagrees with its own SPIR-V, which
+	// surfaces much later as a bare "failed to create pipeline".
+	for (auto &kvp : reflection.accelerationStructures)
 		reflection.allUniforms[kvp.first] = &kvp.second;
 
 	for (auto &kvp : reflection.localUniforms)

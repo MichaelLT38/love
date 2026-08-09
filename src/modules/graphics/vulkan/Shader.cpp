@@ -793,6 +793,25 @@ void Shader::compileShaders()
 			u.location = bindingMapper(comp, spirv, name, u.count, r.id);
 		}
 
+		for (const auto &r : shaderResources.acceleration_structures)
+		{
+			// TODO: Do something smarter here.
+			if (active.find(r.id) == active.end())
+				continue;
+
+			std::string name = canonicaliizeUniformName(r.name);
+			const auto &uniformit = reflection.accelerationStructures.find(name);
+			if (uniformit == reflection.accelerationStructures.end())
+			{
+				handleUnknownUniformName(name.c_str());
+				continue;
+			}
+
+			UniformInfo &u = uniformit->second;
+			u.active = true;
+			u.location = bindingMapper(comp, spirv, name, u.count, r.id);
+		}
+
 		if (shaderStage == SHADERSTAGE_VERTEX)
 		{
 			// Use the mapper on known used inputs first, so their bindings get

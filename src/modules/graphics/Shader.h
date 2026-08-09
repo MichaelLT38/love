@@ -136,6 +136,7 @@ public:
 		Language language;
 		EntryPoint stages[SHADERSTAGE_MAX_ENUM];
 		bool usesMRT;
+		bool usesRayQuery;
 	};
 
 	struct MatrixSize
