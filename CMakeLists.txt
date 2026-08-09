@@ -553,6 +553,8 @@ target_link_libraries(love_font INTERFACE
 add_library(love_graphics_root STATIC
 	src/modules/graphics/AccelerationStructure.cpp
 	src/modules/graphics/AccelerationStructure.h
+	src/modules/graphics/wrap_AccelerationStructure.cpp
+	src/modules/graphics/wrap_AccelerationStructure.h
 	src/modules/graphics/Buffer.cpp
 	src/modules/graphics/Buffer.h
 	src/modules/graphics/Deprecations.cpp

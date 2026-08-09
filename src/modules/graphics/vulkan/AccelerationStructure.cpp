@@ -88,10 +88,24 @@ void AccelerationStructure::buildFrom(VkAccelerationStructureBuildGeometryInfoKH
 	// The scratch buffer is build-time working memory. It is kept rather than
 	// freed because a refit needs one again, and re-allocating a megabyte every
 	// time something moves is the cost this whole structure exists to avoid.
-	if (!createBuffer(sizes.buildScratchSize,
+	//
+	// Its DEVICE ADDRESS -- not its size, and not its memory offset -- has to be
+	// a multiple of minAccelerationStructureScratchOffsetAlignment. Nothing
+	// enforces that for us: VMA aligns the allocation, not the address it
+	// happens to land on. So over-allocate by the alignment and round the
+	// address up inside the buffer. Getting this wrong is invisible without the
+	// validation layers, because the build reads whatever is at the unaligned
+	// address and produces a structure that is merely wrong.
+	VkDeviceSize scratchAlign = vgfx->getMinAccelerationStructureScratchOffsetAlignment();
+	if (scratchAlign == 0)
+		scratchAlign = 1;
+
+	if (!createBuffer(sizes.buildScratchSize + scratchAlign - 1,
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
 			| VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false, scratch))
 		throw love::Exception("Failed to allocate acceleration structure scratch memory.");
+
+	VkDeviceAddress scratchAddress = (scratch.address + scratchAlign - 1) & ~(VkDeviceAddress)(scratchAlign - 1);
 
 	VkAccelerationStructureCreateInfoKHR createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
@@ -104,7 +118,7 @@ void AccelerationStructure::buildFrom(VkAccelerationStructureBuildGeometryInfoKH
 		throw love::Exception("Failed to create acceleration structure: %s", Vulkan::getErrorString(result));
 
 	buildInfo.dstAccelerationStructure = handle;
-	buildInfo.scratchData.deviceAddress = scratch.address;
+	buildInfo.scratchData.deviceAddress = scratchAddress;
 
 	VkAccelerationStructureBuildRangeInfoKHR range{};
 	range.primitiveCount = primitiveCount;
@@ -283,6 +297,13 @@ AccelerationStructure::AccelerationStructure(Graphics *gfx, const Settings &sett
 
 void AccelerationStructure::destroy()
 {
+	// Called from unloadVolatile() and again from the destructor, so it has to
+	// be idempotent -- and it must not queue an empty cleanup the second time,
+	// because by then the queue may be gone.
+	if (handle == VK_NULL_HANDLE && storage.buffer == VK_NULL_HANDLE
+		&& scratch.buffer == VK_NULL_HANDLE && instanceBuffer.buffer == VK_NULL_HANDLE)
+		return;
+
 	VkDevice device = vgfx->getDevice();
 	VmaAllocator allocator = vgfx->getVmaAllocator();
 

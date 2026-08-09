@@ -22,6 +22,7 @@
 #define LOVE_GRAPHICS_VULKAN_ACCELERATION_STRUCTURE_H
 
 #include "graphics/AccelerationStructure.h"
+#include "graphics/Volatile.h"
 #include "VulkanWrapper.h"
 
 #include <vector>
@@ -35,7 +36,15 @@ namespace vulkan
 
 class Graphics;
 
-class AccelerationStructure final : public love::graphics::AccelerationStructure
+// Volatile, like every other Vulkan resource here, and for a specific reason
+// rather than for symmetry. Graphics teardown runs Volatile::unloadAll() and
+// then cleanup(), and cleanup() CLEARS the deferred-destruction queue before
+// destroying the allocator and the device. An untracked structure is released
+// whenever Lua's collector gets to it, which is after all of that: its
+// queueCleanUp lands on an empty queue and throws out of a destructor, which
+// terminates the process. Being volatile is what puts destruction back inside
+// the window where a device still exists.
+class AccelerationStructure final : public love::graphics::AccelerationStructure, public love::graphics::Volatile
 {
 public:
 
@@ -51,6 +60,13 @@ public:
 
 	ptrdiff_t getHandle() const override { return (ptrdiff_t) handle; }
 	size_t getSize() const override { return structureSize; }
+
+	// A structure cannot rebuild itself: its triangles live in Buffers the
+	// caller owns and may already have released. So a device loss invalidates
+	// it, and the app rebuilds -- said plainly here rather than by silently
+	// handing back an empty structure that traces nothing.
+	bool loadVolatile() override { return true; }
+	void unloadVolatile() override { destroy(); }
 
 	VkAccelerationStructureKHR getVkHandle() const { return handle; }
 	VkDeviceAddress getDeviceAddress() const { return deviceAddress; }

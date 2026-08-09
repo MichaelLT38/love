@@ -20,6 +20,7 @@
 
 #include "wrap_Shader.h"
 #include "wrap_Texture.h"
+#include "wrap_AccelerationStructure.h"
 #include "math/MathModule.h"
 #include "math/Transform.h"
 #include "Graphics.h"
@@ -302,6 +303,20 @@ int w_Shader_sendBuffers(lua_State *L, int startidx, Shader *shader, const Shade
 	return 0;
 }
 
+int w_Shader_sendAccelerationStructures(lua_State *L, int startidx, Shader *shader, const Shader::UniformInfo *info)
+{
+	int count = _getCount(L, startidx, info);
+
+	std::vector<AccelerationStructure *> structures;
+	structures.reserve(count);
+
+	for (int i = 0; i < count; i++)
+		structures.push_back(luax_checkaccelerationstructure(L, startidx + i));
+
+	luax_catchexcept(L, [&]() { shader->sendAccelerationStructures(info, structures.data(), count); });
+	return 0;
+}
+
 static int w_Shader_sendLuaValues(lua_State *L, int startidx, Shader *shader, const Shader::UniformInfo *info, const char *name)
 {
 	switch (info->baseType)
@@ -322,6 +337,8 @@ static int w_Shader_sendLuaValues(lua_State *L, int startidx, Shader *shader, co
 	case Shader::UNIFORM_TEXELBUFFER:
 	case Shader::UNIFORM_STORAGEBUFFER:
 		return w_Shader_sendBuffers(L, startidx, shader, info);
+	case Shader::UNIFORM_ACCELERATIONSTRUCTURE:
+		return w_Shader_sendAccelerationStructures(L, startidx, shader, info);
 	default:
 		return luaL_error(L, "Unknown variable type for shader uniform '%s", name);
 	}
@@ -330,7 +347,8 @@ static int w_Shader_sendLuaValues(lua_State *L, int startidx, Shader *shader, co
 static int w_Shader_sendData(lua_State *L, int startidx, Shader *shader, const Shader::UniformInfo *info, bool colors)
 {
 	if (info->baseType == Shader::UNIFORM_SAMPLER || info->baseType == Shader::UNIFORM_STORAGETEXTURE
-		|| info->baseType == Shader::UNIFORM_TEXELBUFFER || info->baseType == Shader::UNIFORM_STORAGEBUFFER)
+		|| info->baseType == Shader::UNIFORM_TEXELBUFFER || info->baseType == Shader::UNIFORM_STORAGEBUFFER
+		|| info->baseType == Shader::UNIFORM_ACCELERATIONSTRUCTURE)
 		return luaL_error(L, "Only value types (floats, ints, vectors, matrices, etc) be sent to Shaders via Data objects.");
 
 	math::Transform::MatrixLayout layout = math::Transform::MATRIX_ROW_MAJOR;

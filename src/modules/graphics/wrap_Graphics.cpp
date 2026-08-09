@@ -20,6 +20,7 @@
 
 #include "common/config.h"
 #include "wrap_Graphics.h"
+#include "wrap_AccelerationStructure.h"
 #include "Texture.h"
 #include "image/ImageData.h"
 #include "image/Image.h"
@@ -2336,6 +2337,159 @@ int w_newTextBatch(lua_State *L)
 	return 1;
 }
 
+// One entry of a bottom-level structure: triangles out of a vertex buffer,
+// optionally indexed.
+static void luax_checkgeometry(lua_State *L, int idx, AccelerationStructure::Geometry &g)
+{
+	luaL_checktype(L, idx, LUA_TTABLE);
+
+	lua_getfield(L, idx, "vertexbuffer");
+	g.vertexBuffer = luax_checkbuffer(L, -1);
+	lua_pop(L, 1);
+
+	lua_getfield(L, idx, "vertexcount");
+	g.vertexCount = (int) luaL_checkinteger(L, -1);
+	lua_pop(L, 1);
+
+	// The stride defaults to the buffer's own array stride, which is right for
+	// a buffer of vertices and wrong for nothing in particular -- a build reads
+	// three floats per element either way, so a fat vertex format just works.
+	lua_getfield(L, idx, "vertexstride");
+	g.vertexStride = (size_t) luaL_optinteger(L, -1, (lua_Integer) g.vertexBuffer->getArrayStride());
+	lua_pop(L, 1);
+
+	lua_getfield(L, idx, "vertexoffset");
+	g.vertexOffset = (size_t) luaL_optinteger(L, -1, 0);
+	lua_pop(L, 1);
+
+	lua_getfield(L, idx, "indexbuffer");
+	if (!lua_isnoneornil(L, -1))
+	{
+		g.indexBuffer = luax_checkbuffer(L, -1);
+		lua_pop(L, 1);
+
+		lua_getfield(L, idx, "indexcount");
+		g.indexCount = (int) luaL_checkinteger(L, -1);
+		lua_pop(L, 1);
+
+		lua_getfield(L, idx, "indexoffset");
+		g.indexOffset = (size_t) luaL_optinteger(L, -1, 0);
+		lua_pop(L, 1);
+
+		lua_getfield(L, idx, "indexformat");
+		const char *fmtstr = luaL_optstring(L, -1, "uint16");
+		if (!getConstant(fmtstr, g.indexType))
+			luax_enumerror(L, "index data type", getConstants(g.indexType), fmtstr);
+		lua_pop(L, 1);
+	}
+	else
+		lua_pop(L, 1);
+
+	lua_getfield(L, idx, "opaque");
+	g.opaque = lua_isnoneornil(L, -1) ? true : (bool) lua_toboolean(L, -1);
+	lua_pop(L, 1);
+}
+
+// One entry of a top-level structure: a bottom-level structure placed by a
+// transform.
+static void luax_checkinstance(lua_State *L, int idx, AccelerationStructure::Instance &inst)
+{
+	luaL_checktype(L, idx, LUA_TTABLE);
+
+	lua_getfield(L, idx, "structure");
+	if (lua_isnoneornil(L, -1))
+	{
+		lua_pop(L, 1);
+		lua_rawgeti(L, idx, 1);
+	}
+	inst.structure = luax_checkaccelerationstructure(L, -1);
+	lua_pop(L, 1);
+
+	if (inst.structure->getLevel() != AccelerationStructure::LEVEL_BOTTOM)
+		luaL_error(L, "Top-level acceleration structure instances must reference bottom-level structures.");
+
+	// Row-major 3x4, Vulkan's own layout. Passed straight through rather than
+	// transposed from a love Transform, because a transposed transform renders
+	// a plausible wrong answer instead of raising anything.
+	lua_getfield(L, idx, "transform");
+	if (!lua_isnoneornil(L, -1))
+	{
+		luaL_checktype(L, -1, LUA_TTABLE);
+		int n = (int) luax_objlen(L, -1);
+		if (n != 12)
+			luaL_error(L, "Acceleration structure instance transform must have 12 numbers (row-major 3x4), got %d.", n);
+		for (int i = 0; i < 12; i++)
+		{
+			lua_rawgeti(L, -1, i + 1);
+			inst.transform[i] = (float) luaL_checknumber(L, -1);
+			lua_pop(L, 1);
+		}
+	}
+	lua_pop(L, 1);
+
+	lua_getfield(L, idx, "customindex");
+	inst.customIndex = (uint32) luaL_optinteger(L, -1, 0);
+	lua_pop(L, 1);
+
+	lua_getfield(L, idx, "mask");
+	inst.mask = (uint8) luaL_optinteger(L, -1, 0xFF);
+	lua_pop(L, 1);
+}
+
+int w_newAccelerationStructure(lua_State *L)
+{
+	luax_checkgraphicscreated(L);
+
+	const char *levelstr = luaL_checkstring(L, 1);
+	AccelerationStructure::Settings settings;
+	if (!AccelerationStructure::getConstant(levelstr, settings.level))
+		return luax_enumerror(L, "acceleration structure level", AccelerationStructure::getConstants(settings.level), levelstr);
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	int count = (int) luax_objlen(L, 2);
+	if (count <= 0)
+		return luaL_error(L, "Acceleration structures need at least one %s.",
+			settings.level == AccelerationStructure::LEVEL_BOTTOM ? "geometry" : "instance");
+
+	if (!lua_isnoneornil(L, 3))
+	{
+		luaL_checktype(L, 3, LUA_TTABLE);
+		lua_getfield(L, 3, "debugname");
+		if (!lua_isnoneornil(L, -1))
+			settings.debugName = luaL_checkstring(L, -1);
+		lua_pop(L, 1);
+	}
+
+	AccelerationStructure *as = nullptr;
+
+	if (settings.level == AccelerationStructure::LEVEL_BOTTOM)
+	{
+		std::vector<AccelerationStructure::Geometry> geometries((size_t) count);
+		for (int i = 0; i < count; i++)
+		{
+			lua_rawgeti(L, 2, i + 1);
+			luax_checkgeometry(L, lua_gettop(L), geometries[i]);
+			lua_pop(L, 1);
+		}
+		luax_catchexcept(L, [&]() { as = instance()->newAccelerationStructure(settings, geometries); });
+	}
+	else
+	{
+		std::vector<AccelerationStructure::Instance> instances((size_t) count);
+		for (int i = 0; i < count; i++)
+		{
+			lua_rawgeti(L, 2, i + 1);
+			luax_checkinstance(L, lua_gettop(L), instances[i]);
+			lua_pop(L, 1);
+		}
+		luax_catchexcept(L, [&]() { as = instance()->newAccelerationStructure(settings, instances); });
+	}
+
+	luax_pushtype(L, as);
+	as->release();
+	return 1;
+}
+
 int w_newText(lua_State *L)
 {
 	luax_markdeprecated(L, 1, "love.graphics.newText", API_FUNCTION, DEPRECATED_RENAMED, "love.graphics.newTextBatch");
@@ -4061,6 +4215,7 @@ static const luaL_Reg functions[] =
 	{ "newShader", w_newShader },
 	{ "newComputeShader", w_newComputeShader },
 	{ "newBuffer", w_newBuffer },
+	{ "newAccelerationStructure", w_newAccelerationStructure },
 	{ "newMesh", w_newMesh },
 	{ "newTextBatch", w_newTextBatch },
 	{ "_newVideo", w_newVideo },
@@ -4220,6 +4375,7 @@ static const lua_CFunction types[] =
 	luaopen_mesh,
 	luaopen_textbatch,
 	luaopen_video,
+	luaopen_accelerationstructure,
 	0
 };
 

@@ -304,6 +304,10 @@ public:
 	// Buffer, which has to decide at creation whether to ask for a device
 	// address, and by the acceleration structure factories.
 	bool isRayQuerySupported() const { return optionalDeviceExtensions.rayQueryUsable; }
+
+	// Alignment a build's scratch address must satisfy. Queried once at device
+	// selection; zero when ray queries are unsupported.
+	VkDeviceSize getMinAccelerationStructureScratchOffsetAlignment() const { return minAccelerationStructureScratchOffsetAlignment; }
 	VkCommandBuffer getCommandBufferForDataTransfer();
 	void queueCleanUp(std::function<void()> cleanUp);
 	void addReadbackCallback(std::function<void()> callback);
@@ -410,6 +414,7 @@ private:
 	VkInstance instance = VK_NULL_HANDLE;
 	VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
 	uint32_t deviceApiVersion = VK_API_VERSION_1_0;
+	VkDeviceSize minAccelerationStructureScratchOffsetAlignment = 0;
 	VkDevice device = VK_NULL_HANDLE; 
 	OptionalInstanceExtensions optionalInstanceExtensions;
 	OptionalDeviceExtensions optionalDeviceExtensions;

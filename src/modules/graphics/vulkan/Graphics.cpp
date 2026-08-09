@@ -2026,6 +2026,25 @@ void Graphics::createLogicalDevice()
 			rqFeatures.rayQuery == VK_TRUE
 			&& asFeatures.accelerationStructure == VK_TRUE
 			&& bdaFeatures.bufferDeviceAddress == VK_TRUE;
+
+		// A build's scratch address has its own alignment rule, separate from
+		// any buffer alignment, and violating it is not diagnosed by anything
+		// except the validation layers -- the build simply reads the wrong
+		// memory. Queried here so the structures never have to ask.
+		if (optionalDeviceExtensions.rayQueryUsable)
+		{
+			VkPhysicalDeviceAccelerationStructurePropertiesKHR asProperties{};
+			asProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+
+			VkPhysicalDeviceProperties2 properties2{};
+			properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+			properties2.pNext = &asProperties;
+
+			vkGetPhysicalDeviceProperties2(physicalDevice, &properties2);
+
+			minAccelerationStructureScratchOffsetAlignment =
+				asProperties.minAccelerationStructureScratchOffsetAlignment;
+		}
 	}
 
 	VkPhysicalDeviceFeatures supportedDeviceFeatures = {};
