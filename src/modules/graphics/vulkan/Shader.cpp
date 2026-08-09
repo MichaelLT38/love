@@ -38,13 +38,14 @@ namespace vulkan
 
 static const uint32_t DESCRIPTOR_POOL_SIZE = 1000;
 
-SharedDescriptorPools::SharedDescriptorPools(VkDevice device, int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers)
+SharedDescriptorPools::SharedDescriptorPools(VkDevice device, int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers, int accelerationStructures)
 	: device(device)
 	, dynamicUniformBuffers(dynamicUniformBuffers)
 	, sampledTextures(sampledTextures)
 	, storageTextures(storageTextures)
 	, texelBuffers(texelBuffers)
 	, storageBuffers(storageBuffers)
+	, accelerationStructures(accelerationStructures)
 {
 	VkDescriptorPoolSize size{};
 
@@ -80,6 +81,13 @@ SharedDescriptorPools::SharedDescriptorPools(VkDevice device, int dynamicUniform
 	{
 		size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 		size.descriptorCount = storageBuffers;
+		descriptorPoolSizes.push_back(size);
+	}
+
+	if (accelerationStructures > 0)
+	{
+		size.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+		size.descriptorCount = accelerationStructures;
 		descriptorPoolSizes.push_back(size);
 	}
 
@@ -490,6 +498,16 @@ void Shader::applyTexture(const UniformInfo *info, int i, love::graphics::Textur
 void Shader::applyBuffer(const UniformInfo *info, int i, love::graphics::Buffer *buffer, UniformType /*basetype*/, bool isdefault)
 {
 	setBufferDescriptor(info, (isdefault && (info->access & ACCESS_WRITE) != 0) ? nullptr : buffer, i);
+}
+
+void Shader::applyAccelerationStructure(const UniformInfo *info, int i, love::graphics::AccelerationStructure *structure)
+{
+	if (info->bindingStartIndex < 0)
+		return;
+
+	size_t index = (size_t)info->bindingStartIndex + i;
+	if (index < descriptorAccelerationStructures.size())
+		descriptorAccelerationStructures[index] = (VkAccelerationStructureKHR)structure->getHandle();
 }
 
 void Shader::buildLocalUniforms(spirv_cross::Compiler &comp, const spirv_cross::SPIRType &type, size_t baseoff, const std::string &basename)
@@ -908,6 +926,10 @@ void Shader::compileShaders()
 	descriptorBufferViews.clear();
 	descriptorBufferViews.reserve(numBufferViews);
 
+	descriptorAccelerationStructures.clear();
+	descriptorAccelerationStructures.reserve(reflection.accelerationStructureCount);
+	descriptorAccelerationStructureWrites.clear();
+
 	allTextureInfo.clear();
 	allTextureInfo.reserve(numTextures);
 	storageBufferInfo.clear();
@@ -1052,6 +1074,51 @@ void Shader::compileShaders()
 		descriptorWrites.push_back(write);
 	}
 
+	for (auto &u : reflection.accelerationStructures)
+	{
+		UniformInfo &info = u.second;
+		if (!info.active)
+			continue;
+
+		info.bindingStartIndex = (int)descriptorAccelerationStructures.size();
+
+		for (int i = 0; i < info.count; i++)
+		{
+			VkAccelerationStructureKHR as = VK_NULL_HANDLE;
+			auto structure = activeAccelerationStructures[info.resourceIndex + i];
+			if (structure != nullptr)
+				as = (VkAccelerationStructureKHR)structure->getHandle();
+			descriptorAccelerationStructures.push_back(as);
+		}
+
+		// THE ONE DESCRIPTOR TYPE THAT DOES NOT FIT THE PATTERN ABOVE.
+		//
+		// Every other write points at its resource through pImageInfo,
+		// pBufferInfo or pTexelBufferView. An acceleration structure goes
+		// through a SEPARATE struct chained on pNext, and the three pointer
+		// fields stay null. Get that wrong and validation says nothing useful --
+		// the write simply binds nothing.
+		//
+		// The chained struct has to outlive vkUpdateDescriptorSets, which is why
+		// it is a member and not a local: this loop only records the write, and
+		// the update happens after the loop has returned.
+		VkWriteDescriptorSetAccelerationStructureKHR &asWrite = descriptorAccelerationStructureWrites[info.location];
+		asWrite = {};
+		asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+		asWrite.accelerationStructureCount = info.count;
+		asWrite.pAccelerationStructures = &descriptorAccelerationStructures[info.bindingStartIndex];
+
+		VkWriteDescriptorSet write{};
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.pNext = &asWrite;
+		write.dstBinding = info.location;
+		write.dstArrayElement = 0;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+		write.descriptorCount = info.count;
+
+		descriptorWrites.push_back(write);
+	}
+
 	resourceDescriptorsDirty = true;
 }
 
@@ -1149,8 +1216,9 @@ void Shader::acquireDescriptorPools()
 	int storageTextures = getDescriptorPoolSize(reflection.storageTextures);
 	int texelBuffers = getDescriptorPoolSize(reflection.texelBuffers);
 	int storageBuffers = getDescriptorPoolSize(reflection.storageBuffers);
+	int accelerationStructures = getDescriptorPoolSize(reflection.accelerationStructures);
 
-	descriptorPools = vgfx->acquireDescriptorPools(dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers);
+	descriptorPools = vgfx->acquireDescriptorPools(dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers, accelerationStructures);
 }
 
 void Shader::setMainTex(graphics::Texture *texture)

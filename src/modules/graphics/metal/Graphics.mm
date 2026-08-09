@@ -2298,8 +2298,13 @@ void Graphics::initCapabilities()
 		capabilities.features[FEATURE_VERTEX_WRITE] = false;
 		capabilities.features[FEATURE_PIXEL_WRITE] = false;
 	}
-	
-	static_assert(FEATURE_MAX_ENUM == 15, "Graphics::initCapabilities must be updated when adding a new graphics feature!");
+
+	// Metal has its own ray tracing (MPSRayIntersector / intersection_query),
+	// but nothing here is wired to it. False rather than probed, so the flag
+	// never promises something no code path can deliver.
+	capabilities.features[FEATURE_RAY_QUERY] = false;
+
+	static_assert(FEATURE_MAX_ENUM == 16, "Graphics::initCapabilities must be updated when adding a new graphics feature!");
 
 	// https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
 	capabilities.limits[LIMIT_POINT_SIZE] = 511;

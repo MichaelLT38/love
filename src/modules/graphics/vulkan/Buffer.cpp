@@ -107,6 +107,22 @@ bool Buffer::loadVolatile()
 	bufferInfo.size = getSize();
 	bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | getVulkanUsageFlags(usageFlags);
 
+	// Any buffer may be handed to an acceleration structure build as vertex or
+	// index data, and a build ADDRESSES its inputs rather than binding them --
+	// so they need a device address, and that has to be asked for at creation.
+	//
+	// Applied to every buffer rather than gated behind a new BufferUsage,
+	// deliberately. A usage enum is cross-backend: adding one means touching
+	// seven files including the OpenGL and Metal switches, which throw on
+	// anything they do not recognise, to express something only Vulkan has. The
+	// flag itself costs nothing -- it asks the allocator for an address, not for
+	// different memory -- and this way any buffer a game already has can be
+	// traced without being rebuilt with a special flag it had to know about in
+	// advance.
+	if (vgfx->isRayQuerySupported())
+		bufferInfo.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+			| VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+
 	VmaAllocationCreateInfo allocCreateInfo{};
 	allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO;
 	if (dataUsage == BUFFERDATAUSAGE_READBACK)

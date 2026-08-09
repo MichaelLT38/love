@@ -551,6 +551,8 @@ target_link_libraries(love_font INTERFACE
 #
 
 add_library(love_graphics_root STATIC
+	src/modules/graphics/AccelerationStructure.cpp
+	src/modules/graphics/AccelerationStructure.h
 	src/modules/graphics/Buffer.cpp
 	src/modules/graphics/Buffer.h
 	src/modules/graphics/Deprecations.cpp
@@ -699,6 +701,10 @@ else()
 		src/modules/graphics/vulkan/Vulkan.h
 		src/modules/graphics/vulkan/Vulkan.cpp
 		src/modules/graphics/vulkan/VulkanWrapper.h
+		src/modules/graphics/vulkan/AccelerationStructure.h
+		src/modules/graphics/vulkan/AccelerationStructure.cpp
+		src/modules/graphics/vulkan/RTSpike.h
+		src/modules/graphics/vulkan/RTSpike.cpp
 	)
 	target_link_libraries(love_graphics_vulkan PUBLIC
 		lovedep::SDL

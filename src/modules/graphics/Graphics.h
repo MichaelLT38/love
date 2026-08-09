@@ -35,6 +35,7 @@
 #include "Font.h"
 #include "ShaderStage.h"
 #include "Shader.h"
+#include "AccelerationStructure.h"
 #include "Quad.h"
 #include "Mesh.h"
 #include "GraphicsReadback.h"
@@ -165,6 +166,15 @@ public:
 		FEATURE_INDIRECT_DRAW,
 		FEATURE_VERTEX_WRITE,
 		FEATURE_PIXEL_WRITE,
+		// Hardware-accelerated ray queries against an acceleration structure,
+		// from an ordinary compute or pixel shader. Vulkan only, and only where
+		// the driver exposes VK_KHR_acceleration_structure and VK_KHR_ray_query
+		// with their feature bits set -- see OptionalDeviceExtensions.
+		//
+		// This is the ray QUERY subset, not ray tracing pipelines: no shader
+		// binding table and no new shader stages, which is what makes it
+		// expressible in an engine whose shaders are vertex/pixel/compute.
+		FEATURE_RAY_QUERY,
 		FEATURE_MAX_ENUM
 	};
 
@@ -493,6 +503,16 @@ public:
 
 	virtual Buffer *newBuffer(const Buffer::Settings &settings, const std::vector<Buffer::DataDeclaration> &format, const void *data, size_t size, size_t arraylength) = 0;
 	virtual Buffer *newBuffer(const Buffer::Settings &settings, DataFormat format, const void *data, size_t size, size_t arraylength);
+
+	/**
+	 * Acceleration structures for hardware ray queries.
+	 *
+	 * Not pure virtual: a backend with no ray tracing wants to say so once, and
+	 * the base implementations throw with a message naming the feature flag to
+	 * check. Only the Vulkan backend overrides them.
+	 */
+	virtual AccelerationStructure *newAccelerationStructure(const AccelerationStructure::Settings &settings, const std::vector<AccelerationStructure::Geometry> &geometries);
+	virtual AccelerationStructure *newAccelerationStructure(const AccelerationStructure::Settings &settings, const std::vector<AccelerationStructure::Instance> &instances);
 
 	Mesh *newMesh(const std::vector<Buffer::DataDeclaration> &vertexformat, int vertexcount, PrimitiveType drawmode, BufferDataUsage usage);
 	Mesh *newMesh(const std::vector<Buffer::DataDeclaration> &vertexformat, const void *data, size_t datasize, PrimitiveType drawmode, BufferDataUsage usage);

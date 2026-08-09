@@ -30,7 +30,7 @@ namespace love
 namespace graphics
 {
 
-ShaderStage::ShaderStage(Graphics */*gfx*/, ShaderStageType stage, const std::string &glsl, bool gles, const std::string &cachekey)
+ShaderStage::ShaderStage(Graphics *gfx, ShaderStageType stage, const std::string &glsl, bool gles, const std::string &cachekey)
 	: stageType(stage)
 	, source(glsl)
 	, cacheKey(cachekey)
@@ -58,6 +58,46 @@ ShaderStage::ShaderStage(Graphics */*gfx*/, ShaderStageType stage, const std::st
 	bool forcedefault = false;
 	bool forwardcompat = true;
 
+	// NOTE FOR WHOEVER PICKS UP THE RAY QUERY WORK. Read this before trying the
+	// obvious fix; all of it was tried and reverted.
+	//
+	// THE PROBLEM. This parse sets no glslang environment, so it runs under
+	// OpenGL semantics -- while vulkan/Shader.cpp generates SPIR-V under
+	// EShClientVulkan with EShTargetSpv_1_4. Two rule sets for one source, with
+	// the wrong one first. Any Vulkan-only construct is therefore rejected
+	// before the backend that supports it ever sees it; an
+	// accelerationStructureEXT uniform fails with "'rayQueryEXT' : undeclared
+	// identifier".
+	//
+	// IT CANNOT SIMPLY BE SKIPPED. The TShader built here is stored and handed
+	// to Shader::validateInternal, which links it into a TProgram and calls
+	// buildReflection. Every uniform love knows about comes out of this parse.
+	//
+	// WHAT WAS TRIED, IN ORDER, AND WHAT EACH DID:
+	//   1. setEnvClient(Vulkan) alone
+	//        -> love's own vertex shader fails: uniform blocks require
+	//           layout(binding=X), which love's shaders do not write.
+	//   2. + setEnvInputVulkanRulesRelaxed + setGlobalUniformBinding/Set
+	//        -> that error clears; next is "SPIR-V requires location for user
+	//           input/output" on varyings.
+	//   3. + setAutoMapLocations
+	//        -> that clears; next is "sampler/texture/image requires
+	//           layout(binding=X)".
+	//   4. + setAutoMapBindings
+	//        -> process dies with an access violation and no output.
+	//   5. + program.mapIO() in Shader::validateInternal before buildReflection
+	//        -> ran once cleanly, then crashed deterministically on every
+	//           subsequent run. Not a fix; at best it moved the corruption.
+	//
+	// So the interaction is real and is NOT a matter of finding the right flag
+	// combination. Auto-mapping in this parse collides with the mapping
+	// vulkan/Shader.cpp does over its own program, and the two cannot both own
+	// binding assignment. A working version has to decide which pass owns it.
+	//
+	// See also the note in Shader.cpp's createShaderStageCode: a user's
+	// #extension directive is separately ineffective, because user code is
+	// appended after non-preprocessor tokens. Both have to be solved for a ray
+	// query shader to compile through love's API.
 	if (!glslangShader->parse(GetResources(), defaultversion, defaultprofile, forcedefault, forwardcompat, (EShMessages)(EShMsgSuppressWarnings | EshMsgOverlappingLocations)))
 	{
 		const char *stagename = "unknown";

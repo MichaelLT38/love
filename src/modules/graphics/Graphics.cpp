@@ -463,6 +463,20 @@ Buffer *Graphics::newBuffer(const Buffer::Settings &settings, DataFormat format,
 	return newBuffer(settings, dataformat, data, size, arraylength);
 }
 
+// The base implementations refuse. A backend that supports ray queries
+// overrides them; one that does not says so here, once, and names the flag a
+// caller should have checked rather than failing somewhere deeper with a
+// message about a null handle.
+AccelerationStructure *Graphics::newAccelerationStructure(const AccelerationStructure::Settings &, const std::vector<AccelerationStructure::Geometry> &)
+{
+	throw love::Exception("Acceleration structures are not supported on this system (love.graphics.getSupported() 'rayquery' is false).");
+}
+
+AccelerationStructure *Graphics::newAccelerationStructure(const AccelerationStructure::Settings &, const std::vector<AccelerationStructure::Instance> &)
+{
+	throw love::Exception("Acceleration structures are not supported on this system (love.graphics.getSupported() 'rayquery' is false).");
+}
+
 Mesh *Graphics::newMesh(const std::vector<Buffer::DataDeclaration> &vertexformat, int vertexcount, PrimitiveType drawmode, BufferDataUsage usage)
 {
 	return new Mesh(this, vertexformat, vertexcount, drawmode, usage);
@@ -2990,6 +3004,7 @@ STRINGMAP_CLASS_BEGIN(Graphics, Graphics::Feature, Graphics::FEATURE_MAX_ENUM, f
 	{ "indirectdraw",             Graphics::FEATURE_INDIRECT_DRAW        },
 	{ "vertexwrite",              Graphics::FEATURE_VERTEX_WRITE         },
 	{ "pixelwrite",               Graphics::FEATURE_PIXEL_WRITE          },
+	{ "rayquery",                 Graphics::FEATURE_RAY_QUERY            },
 }
 STRINGMAP_CLASS_END(Graphics, Graphics::Feature, Graphics::FEATURE_MAX_ENUM, feature)
 

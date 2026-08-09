@@ -116,7 +116,7 @@ class SharedDescriptorPools
 {
 public:
 
-	SharedDescriptorPools(VkDevice device, int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers);
+	SharedDescriptorPools(VkDevice device, int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers, int accelerationStructures);
 	virtual ~SharedDescriptorPools();
 
 	VkDescriptorSet allocateDescriptorSet(const VkDescriptorSetLayout &descriptorSetLayout);
@@ -128,6 +128,7 @@ public:
 	int storageTextures = 0;
 	int texelBuffers = 0;
 	int storageBuffers = 0;
+	int accelerationStructures = 0;
 
 private:
 
@@ -215,6 +216,7 @@ private:
 
 	void applyTexture(const UniformInfo *info, int i, love::graphics::Texture *texture, UniformType basetype, bool isdefault) override;
 	void applyBuffer(const UniformInfo *info, int i, love::graphics::Buffer *buffer, UniformType basetype, bool isdefault) override;
+	void applyAccelerationStructure(const UniformInfo *info, int i, love::graphics::AccelerationStructure *structure) override;
 
 	VkPipeline computePipeline = VK_NULL_HANDLE;
 
@@ -224,6 +226,11 @@ private:
 	std::vector<VkDescriptorBufferInfo> descriptorBuffers;
 	std::vector<VkDescriptorImageInfo> descriptorImages;
 	std::vector<VkBufferView> descriptorBufferViews;
+	std::vector<VkAccelerationStructureKHR> descriptorAccelerationStructures;
+	// Keyed by binding, because each write needs its OWN chained struct and it
+	// must stay alive until vkUpdateDescriptorSets runs -- which is after the
+	// loop that builds the writes has returned. A local would dangle.
+	std::map<int, VkWriteDescriptorSetAccelerationStructureKHR> descriptorAccelerationStructureWrites;
 	std::vector<VkWriteDescriptorSet> descriptorWrites;
 
 	std::vector<VkPipelineShaderStageCreateInfo> shaderStages;

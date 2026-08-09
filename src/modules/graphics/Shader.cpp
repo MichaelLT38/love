@@ -20,6 +20,7 @@
 
 // LOVE
 #include "Shader.h"
+#include "AccelerationStructure.h"
 #include "Graphics.h"
 #include "math/MathModule.h"
 #include "common/Range.h"
@@ -613,6 +614,21 @@ std::string Shader::createShaderStageCode(Graphics *gfx, ShaderStageType stage, 
 
 	ss << (gles ? glsl::versions[lang].glsles : glsl::versions[lang].glsl) << "\n";
 
+	// FINDING, KEPT BECAUSE IT COSTS NOTHING AND IS EASY TO REDISCOVER THE HARD WAY:
+	//
+	// A user's #extension directive in a shader is silently INEFFECTIVE. GLSL
+	// requires one before any non-preprocessor token, and `code` is appended at
+	// the very bottom of this function -- after global_syntax, the stage header,
+	// the uniforms and the helper functions, all of which are tokens. glslang
+	// warns and carries on with the extension disabled, and love parses with
+	// EShMsgSuppressWarnings, so the warning is swallowed as well. The author
+	// sees the extension's own types as "undeclared identifier" and nothing
+	// explaining why.
+	//
+	// Hoisting the directives up here is the obvious fix and is NOT sufficient
+	// on its own -- it needs the shader validation client sorted out first. See
+	// the note in ShaderStage.cpp.
+
 	if (isGammaCorrect())
 		ss << "#define LOVE_GAMMA_CORRECT 1\n";
 	if (info.usesMRT)
@@ -671,6 +687,7 @@ Shader::Shader(StrongRef<ShaderStage> _stages[], const CompileOptions &options)
 
 	activeTextures.resize(reflection.textureCount);
 	activeBuffers.resize(reflection.bufferCount);
+	activeAccelerationStructures.resize(reflection.accelerationStructureCount);
 
 	auto gfx = Module::getInstance<Graphics>(Module::M_GRAPHICS);
 
@@ -733,6 +750,12 @@ Shader::~Shader()
 	{
 		if (buffer)
 			buffer->release();
+	}
+
+	for (AccelerationStructure *structure : activeAccelerationStructures)
+	{
+		if (structure)
+			structure->release();
 	}
 }
 
@@ -910,6 +933,43 @@ void Shader::sendBuffers(const UniformInfo *info, Buffer **buffers, int count, b
 		activeBuffers[resourceindex] = buffer;
 
 		applyBuffer(info, i, buffer, basetype, isdefault);
+	}
+}
+
+void Shader::sendAccelerationStructures(const UniformInfo *info, AccelerationStructure **structures, int count)
+{
+	if (info->baseType != UNIFORM_ACCELERATIONSTRUCTURE)
+		return;
+
+	if (current == this)
+		flushBatchedDraws();
+
+	count = std::min(count, info->count);
+
+	for (int i = 0; i < count; i++)
+	{
+		AccelerationStructure *structure = structures[i];
+
+		// No default to fall back to, unlike textures and buffers. There is no
+		// such thing as a blank acceleration structure -- an empty one is not
+		// "traces nothing", it is undefined -- so a nil is rejected rather than
+		// substituted.
+		if (structure == nullptr)
+			throw love::Exception("Acceleration structure uniform '%s' cannot be set to nil.", info->name.c_str());
+
+		if (structure->getLevel() != AccelerationStructure::LEVEL_TOP)
+			throw love::Exception("Acceleration structure uniform '%s' must be given a TOP-level structure: a ray query traverses instances, and a bottom-level structure has none.", info->name.c_str());
+
+		structure->retain();
+
+		int resourceindex = info->resourceIndex + i;
+
+		if (activeAccelerationStructures[resourceindex] != nullptr)
+			activeAccelerationStructures[resourceindex]->release();
+
+		activeAccelerationStructures[resourceindex] = structure;
+
+		applyAccelerationStructure(info, i, structure);
 	}
 }
 
@@ -1306,6 +1366,7 @@ bool Shader::validateInternal(StrongRef<ShaderStage> stages[], std::string &err,
 
 	reflection.textureCount = 0;
 	reflection.bufferCount = 0;
+	reflection.accelerationStructureCount = 0;
 
 	auto &capabilities = Module::getInstance<Graphics>(Module::M_GRAPHICS)->getCapabilities();
 	for (int i = 0; i < program.getNumUniformVariables(); i++)
@@ -1393,6 +1454,25 @@ bool Shader::validateInternal(StrongRef<ShaderStage> stages[], std::string &err,
 				u.access = (Access)(ACCESS_READ | ACCESS_WRITE);
 
 			reflection.storageTextures[u.name] = u;
+		}
+		else if (type->getBasicType() == glslang::EbtAccStruct)
+		{
+			// accelerationStructureEXT. Refused up front on a backend that
+			// cannot bind one, because the alternative is a shader that
+			// compiles and then traces against nothing.
+			if (!capabilities.features[Graphics::FEATURE_RAY_QUERY])
+			{
+				err = "Shader validation error:\nAcceleration structure uniform variables (accelerationStructureEXT) are not supported on this system (love.graphics.getSupported() 'rayquery' is false).";
+				return false;
+			}
+
+			u.baseType = UNIFORM_ACCELERATIONSTRUCTURE;
+			u.access = ACCESS_READ;
+
+			u.resourceIndex = reflection.accelerationStructureCount;
+			reflection.accelerationStructureCount += u.count;
+
+			reflection.accelerationStructures[u.name] = u;
 		}
 		else if (type->getBasicType() == glslang::EbtSampler && sampler.isBuffer())
 		{

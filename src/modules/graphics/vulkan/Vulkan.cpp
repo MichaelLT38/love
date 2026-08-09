@@ -816,6 +816,8 @@ VkDescriptorType Vulkan::getDescriptorType(graphics::Shader::UniformType type)
 		return VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
 	case graphics::Shader::UniformType::UNIFORM_STORAGEBUFFER:
 		return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+	case graphics::Shader::UniformType::UNIFORM_ACCELERATIONSTRUCTURE:
+		return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 	default:
 		throw love::Exception("unknown uniform type");
 	}

@@ -41,6 +41,7 @@ namespace graphics
 
 class Graphics;
 class Buffer;
+class AccelerationStructure;
 
 // A GLSL shader
 class Shader : public Object, public Resource
@@ -85,6 +86,8 @@ public:
 		UNIFORM_STORAGETEXTURE,
 		UNIFORM_TEXELBUFFER,
 		UNIFORM_STORAGEBUFFER,
+		// accelerationStructureEXT, for hardware ray queries. Vulkan only.
+		UNIFORM_ACCELERATIONSTRUCTURE,
 		UNIFORM_UNKNOWN,
 		UNIFORM_MAX_ENUM
 	};
@@ -255,6 +258,7 @@ public:
 
 	void sendTextures(const UniformInfo *info, Texture **textures, int count);
 	void sendBuffers(const UniformInfo *info, Buffer **buffers, int count);
+	void sendAccelerationStructures(const UniformInfo *info, AccelerationStructure **structures, int count);
 
 	/**
 	 * Gets whether a uniform with the specified name exists and is actively
@@ -307,6 +311,11 @@ protected:
 		std::map<std::string, UniformInfo> storageBuffers;
 		std::map<std::string, UniformInfo> sampledTextures;
 		std::map<std::string, UniformInfo> storageTextures;
+		// accelerationStructureEXT uniforms. Their own map rather than a flag on
+		// an existing one: they are neither a texture nor a buffer to the
+		// descriptor machinery, and every backend has to be able to walk them
+		// separately or refuse them outright.
+		std::map<std::string, UniformInfo> accelerationStructures;
 		std::map<std::string, UniformInfo> localUniforms;
 
 		std::map<std::string, UniformInfo *> allUniforms;
@@ -317,6 +326,7 @@ protected:
 
 		int textureCount;
 		int bufferCount;
+		int accelerationStructureCount;
 
 		int localThreadgroupSize[3];
 		bool usesPointSize;
@@ -335,6 +345,11 @@ protected:
 	virtual void applyTexture(const UniformInfo *info, int i, Texture *texture, UniformType basetype, bool isdefault) = 0;
 	virtual void applyBuffer(const UniformInfo *info, int i, Buffer *buffer, UniformType basetype, bool isdefault) = 0;
 
+	// Not pure virtual: a backend with no ray queries cannot have reflected one
+	// of these in the first place, so the base does nothing and only Vulkan
+	// overrides it.
+	virtual void applyAccelerationStructure(const UniformInfo *info, int i, AccelerationStructure *structure) { (void)info; (void)i; (void)structure; }
+
 	void flushBatchedDraws() const;
 
 	static std::string canonicaliizeUniformName(const std::string &name);
@@ -352,6 +367,7 @@ protected:
 
 	std::vector<Texture *> activeTextures;
 	std::vector<Buffer *> activeBuffers;
+	std::vector<AccelerationStructure *> activeAccelerationStructures;
 
 	std::string debugName;
 

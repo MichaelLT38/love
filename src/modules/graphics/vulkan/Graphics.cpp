@@ -25,6 +25,8 @@
 #include "window/Window.h"
 #include "Buffer.h"
 #include "Graphics.h"
+#include "AccelerationStructure.h"
+#include "RTSpike.h" // THROWAWAY: stage 0 ray query spike
 #include "GraphicsReadback.h"
 #include "Shader.h"
 #include "Vulkan.h"
@@ -254,6 +256,20 @@ love::graphics::Texture *Graphics::newTextureView(love::graphics::Texture *base,
 love::graphics::Buffer *Graphics::newBuffer(const love::graphics::Buffer::Settings &settings, const std::vector<love::graphics::Buffer::DataDeclaration> &format, const void *data, size_t size, size_t arraylength)
 {
 	return new Buffer(this, settings, format, data, size, arraylength);
+}
+
+love::graphics::AccelerationStructure *Graphics::newAccelerationStructure(const love::graphics::AccelerationStructure::Settings &settings, const std::vector<love::graphics::AccelerationStructure::Geometry> &geometries)
+{
+	if (!capabilities.features[FEATURE_RAY_QUERY])
+		throw love::Exception("Acceleration structures are not supported on this system (love.graphics.getSupported() 'rayquery' is false).");
+	return new AccelerationStructure(this, settings, geometries);
+}
+
+love::graphics::AccelerationStructure *Graphics::newAccelerationStructure(const love::graphics::AccelerationStructure::Settings &settings, const std::vector<love::graphics::AccelerationStructure::Instance> &instances)
+{
+	if (!capabilities.features[FEATURE_RAY_QUERY])
+		throw love::Exception("Acceleration structures are not supported on this system (love.graphics.getSupported() 'rayquery' is false).");
+	return new AccelerationStructure(this, settings, instances);
 }
 
 void Graphics::clear(OptionalColorD color, OptionalInt stencil, OptionalDouble depth)
@@ -591,6 +607,23 @@ void Graphics::present(void *screenshotCallbackdata)
 	if (isRenderTargetActive())
 		throw love::Exception("present cannot be called while a render target is active.");
 
+	// THROWAWAY: ray query spike, on the first present and never again.
+	//
+	// NOT during setMode, which is where it was and where it crashed. Building
+	// an acceleration structure records into getCommandBufferForDataTransfer(),
+	// which is `commandBuffers.at(currentFrame)` -- and that vector is still
+	// empty while setMode is running, so .at() threw and love reported it as
+	// "Failed to initialize graphics: invalid vector subscript".
+	//
+	// That is a property of the SPIKE's call site, not of the structures: a
+	// resource built during normal operation, which is every real one, has a
+	// frame's command buffer to record into exactly as Buffer does.
+	if (!spikeDone && getenv("LOVE_RT_SPIKE") && capabilities.features[FEATURE_RAY_QUERY])
+	{
+		spikeDone = true;
+		runRayQuerySpike(this, graphicsQueue, spikeQueueFamilyIndex);
+	}
+
 	if (!renderPassState.active && renderPassState.windowClearRequested)
 		startRenderPass();
 
@@ -843,7 +876,11 @@ void Graphics::initCapabilities()
 	capabilities.features[FEATURE_INDIRECT_DRAW] = true;
 	capabilities.features[FEATURE_VERTEX_WRITE] = features.vertexPipelineStoresAndAtomics;
 	capabilities.features[FEATURE_PIXEL_WRITE] = features.fragmentStoresAndAtomics;
-	static_assert(FEATURE_MAX_ENUM == 15, "Graphics::initCapabilities must be updated when adding a new graphics feature!");
+	// Set in createLogicalDevice, which runs before this. Already accounts for
+	// the extensions being present, their feature bits being set, and the device
+	// api version being high enough -- so there is nothing left to check here.
+	capabilities.features[FEATURE_RAY_QUERY] = optionalDeviceExtensions.rayQueryUsable;
+	static_assert(FEATURE_MAX_ENUM == 16, "Graphics::initCapabilities must be updated when adding a new graphics feature!");
 
 	VkPhysicalDeviceProperties properties;
 	vkGetPhysicalDeviceProperties(physicalDevice, &properties);
@@ -1899,6 +1936,14 @@ static void findOptionalDeviceExtensions(VkPhysicalDevice physicalDevice, Option
 		if (strcmp(extension.extensionName, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) == 0)
 			optionalDeviceExtensions.fullscreenExclusive = true;
 #endif
+		if (strcmp(extension.extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) == 0)
+			optionalDeviceExtensions.deferredHostOperations = true;
+		if (strcmp(extension.extensionName, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) == 0)
+			optionalDeviceExtensions.bufferDeviceAddress = true;
+		if (strcmp(extension.extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0)
+			optionalDeviceExtensions.accelerationStructure = true;
+		if (strcmp(extension.extensionName, VK_KHR_RAY_QUERY_EXTENSION_NAME) == 0)
+			optionalDeviceExtensions.rayQuery = true;
 	}
 }
 
@@ -1940,6 +1985,49 @@ void Graphics::createLogicalDevice()
 	if (optionalDeviceExtensions.fullscreenExclusive && !optionalInstanceExtensions.surfaceCapabilities2)
 		optionalDeviceExtensions.fullscreenExclusive = false;
 
+	// Ray query. All or nothing: VK_KHR_acceleration_structure requires
+	// deferred_host_operations and buffer_device_address, and it additionally
+	// requires descriptor indexing -- core from Vulkan 1.2, which is why the
+	// api version is checked rather than the EXT extension name.
+	if (!optionalDeviceExtensions.deferredHostOperations
+		|| !optionalDeviceExtensions.bufferDeviceAddress
+		|| !optionalDeviceExtensions.accelerationStructure
+		|| !optionalDeviceExtensions.rayQuery
+		|| deviceApiVersion < VK_API_VERSION_1_2
+		|| !optionalInstanceExtensions.physicalDeviceProperties2)
+	{
+		optionalDeviceExtensions.deferredHostOperations = false;
+		optionalDeviceExtensions.bufferDeviceAddress = false;
+		optionalDeviceExtensions.accelerationStructure = false;
+		optionalDeviceExtensions.rayQuery = false;
+	}
+	else
+	{
+		// Present is not the same as usable: an extension can be exposed with
+		// its feature bit off. Query the bits before promising anything.
+		VkPhysicalDeviceRayQueryFeaturesKHR rqFeatures{};
+		rqFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+
+		VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{};
+		asFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+		asFeatures.pNext = &rqFeatures;
+
+		VkPhysicalDeviceBufferDeviceAddressFeatures bdaFeatures{};
+		bdaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+		bdaFeatures.pNext = &asFeatures;
+
+		VkPhysicalDeviceFeatures2 features2{};
+		features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		features2.pNext = &bdaFeatures;
+
+		vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+
+		optionalDeviceExtensions.rayQueryUsable =
+			rqFeatures.rayQuery == VK_TRUE
+			&& asFeatures.accelerationStructure == VK_TRUE
+			&& bdaFeatures.bufferDeviceAddress == VK_TRUE;
+	}
+
 	VkPhysicalDeviceFeatures supportedDeviceFeatures = {};
 	vkGetPhysicalDeviceFeatures(physicalDevice, &supportedDeviceFeatures);
 	optionalDeviceFeatures.fillModeNonSolid = supportedDeviceFeatures.fillModeNonSolid;
@@ -1974,6 +2062,13 @@ void Graphics::createLogicalDevice()
 #endif
 	if (deviceApiVersion >= VK_API_VERSION_1_1)
 		enabledExtensions.push_back(VK_KHR_BIND_MEMORY_2_EXTENSION_NAME);
+	if (optionalDeviceExtensions.rayQueryUsable)
+	{
+		enabledExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+		enabledExtensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+		enabledExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+		enabledExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+	}
 
 	createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
 	createInfo.ppEnabledExtensionNames = enabledExtensions.data();
@@ -1984,13 +2079,54 @@ void Graphics::createLogicalDevice()
 		createInfo.ppEnabledLayerNames = validationLayers.data();
 	}
 
+	// A real pNext CHAIN, not a single struct. This was one assignment until ray
+	// query needed three more feature structs alongside the dynamic state one --
+	// each has to be linked, and the last must terminate with nullptr or the
+	// driver walks into whatever the previous device creation left there.
+	//
+	// pEnabledFeatures is still the old-style VkPhysicalDeviceFeatures above.
+	// That is deliberate and it is also a constraint: a VkPhysicalDeviceFeatures2
+	// may NOT appear in this chain while pEnabledFeatures is set, so the
+	// individual feature structs are chained instead of the aggregate one.
+	const void **chainTail = &createInfo.pNext;
+
 	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamicStateFeatures{};
 	extendedDynamicStateFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
 	extendedDynamicStateFeatures.extendedDynamicState = VK_TRUE;
 	extendedDynamicStateFeatures.pNext = nullptr;
 
 	if (optionalDeviceExtensions.extendedDynamicState)
-		createInfo.pNext = &extendedDynamicStateFeatures;
+	{
+		*chainTail = &extendedDynamicStateFeatures;
+		chainTail = (const void **)&extendedDynamicStateFeatures.pNext;
+	}
+
+	VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddressFeatures{};
+	bufferDeviceAddressFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+	bufferDeviceAddressFeatures.bufferDeviceAddress = VK_TRUE;
+	bufferDeviceAddressFeatures.pNext = nullptr;
+
+	VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{};
+	accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+	accelerationStructureFeatures.accelerationStructure = VK_TRUE;
+	accelerationStructureFeatures.pNext = nullptr;
+
+	VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{};
+	rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+	rayQueryFeatures.rayQuery = VK_TRUE;
+	rayQueryFeatures.pNext = nullptr;
+
+	if (optionalDeviceExtensions.rayQueryUsable)
+	{
+		*chainTail = &bufferDeviceAddressFeatures;
+		chainTail = (const void **)&bufferDeviceAddressFeatures.pNext;
+		*chainTail = &accelerationStructureFeatures;
+		chainTail = (const void **)&accelerationStructureFeatures.pNext;
+		*chainTail = &rayQueryFeatures;
+		chainTail = (const void **)&rayQueryFeatures.pNext;
+	}
+
+	*chainTail = nullptr;
 
 	VkResult result = vkCreateDevice(physicalDevice, &createInfo, nullptr, &device);
 	if (result != VK_SUCCESS)
@@ -1998,8 +2134,25 @@ void Graphics::createLogicalDevice()
 
 	volkLoadDevice(device);
 
+	// ::printf, not printf -- Graphics has a printf METHOD (it draws text), and
+	// the unqualified name resolves to that inside this class.
+	if (getenv("LOVE_RT_DEBUG"))
+		::printf("[love-rt] dho=%d bda=%d as=%d rq=%d apiver=%u.%u pdp2=%d usable=%d\n",
+			(int)optionalDeviceExtensions.deferredHostOperations,
+			(int)optionalDeviceExtensions.bufferDeviceAddress,
+			(int)optionalDeviceExtensions.accelerationStructure,
+			(int)optionalDeviceExtensions.rayQuery,
+			VK_API_VERSION_MAJOR(deviceApiVersion), VK_API_VERSION_MINOR(deviceApiVersion),
+			(int)optionalInstanceExtensions.physicalDeviceProperties2,
+			(int)optionalDeviceExtensions.rayQueryUsable);
+
+	if (optionalDeviceExtensions.rayQueryUsable)
+		::printf("[love] Vulkan ray query enabled (acceleration_structure + ray_query)\n");
+
 	vkGetDeviceQueue(device, indices.graphicsFamily.value, 0, &graphicsQueue);
 	vkGetDeviceQueue(device, indices.presentFamily.value, 0, &presentQueue);
+
+	spikeQueueFamilyIndex = indices.graphicsFamily.value;
 }
 
 void Graphics::createPipelineCache()
@@ -2061,10 +2214,17 @@ void Graphics::initVMA()
 		allocatorCreateInfo.flags |= VMA_ALLOCATOR_CREATE_KHR_DEDICATED_ALLOCATION_BIT;
 	if (optionalDeviceExtensions.memoryBudget)
 		allocatorCreateInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+	// Required before any buffer may be created with
+	// VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, which every acceleration
+	// structure input and the scratch buffer need. Set on the ALLOCATOR, not per
+	// buffer, so it has to be decided here or not at all.
+	if (optionalDeviceExtensions.rayQueryUsable)
+		allocatorCreateInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 
 	VkResult result = vmaCreateAllocator(&allocatorCreateInfo, &vmaAllocator);
 	if (result != VK_SUCCESS)
 		throw love::Exception("Failed to create Vulkan VMA allocator: %s", Vulkan::getErrorString(result));
+
 }
 
 void Graphics::createSurface()
@@ -3116,18 +3276,23 @@ VkSampler Graphics::getCachedSampler(const SamplerState &samplerState)
 	}
 }
 
-static uint64 getDescriptorPoolsKey(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers)
+static uint64 getDescriptorPoolsKey(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers, int accelerationStructures)
 {
-	return (((int64)dynamicUniformBuffers & 0xFF) << 0)
-		| (((int64)sampledTextures & 0xFF) << 8)
-		| (((int64)storageTextures & 0xFF) << 16)
-		| (((int64)texelBuffers    & 0xFF) << 24)
-		| (((int64)storageBuffers  & 0xFF) << 32);
+	return (((int64)dynamicUniformBuffers   & 0xFF) << 0)
+		| (((int64)sampledTextures          & 0xFF) << 8)
+		| (((int64)storageTextures          & 0xFF) << 16)
+		| (((int64)texelBuffers             & 0xFF) << 24)
+		| (((int64)storageBuffers           & 0xFF) << 32)
+		// Part of the KEY, not just the constructor: two shaders that differ
+		// only in whether they bind an acceleration structure need different
+		// pools, and without this byte they would share one sized for whichever
+		// got there first.
+		| (((int64)accelerationStructures   & 0xFF) << 40);
 }
 
-SharedDescriptorPools *Graphics::acquireDescriptorPools(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers)
+SharedDescriptorPools *Graphics::acquireDescriptorPools(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers, int accelerationStructures)
 {
-	uint64 key = getDescriptorPoolsKey(dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers);
+	uint64 key = getDescriptorPoolsKey(dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers, accelerationStructures);
 
 	auto it = sharedDescriptorPools.find(key);
 	if (it != sharedDescriptorPools.end())
@@ -3136,7 +3301,7 @@ SharedDescriptorPools *Graphics::acquireDescriptorPools(int dynamicUniformBuffer
 		return it->second.pools;
 	}
 
-	auto pools = new SharedDescriptorPools(device, dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers);
+	auto pools = new SharedDescriptorPools(device, dynamicUniformBuffers, sampledTextures, storageTextures, texelBuffers, storageBuffers, accelerationStructures);
 
 	SharedDescriptorPoolsRef ref{};
 	ref.pools = pools;
@@ -3148,7 +3313,7 @@ SharedDescriptorPools *Graphics::acquireDescriptorPools(int dynamicUniformBuffer
 
 void Graphics::releaseDescriptorPools(SharedDescriptorPools *p)
 {
-	uint64 key = getDescriptorPoolsKey(p->dynamicUniformBuffers, p->sampledTextures, p->storageTextures, p->texelBuffers, p->storageBuffers);
+	uint64 key = getDescriptorPoolsKey(p->dynamicUniformBuffers, p->sampledTextures, p->storageTextures, p->texelBuffers, p->storageBuffers, p->accelerationStructures);
 
 	auto it = sharedDescriptorPools.find(key);
 	if (it != sharedDescriptorPools.end())

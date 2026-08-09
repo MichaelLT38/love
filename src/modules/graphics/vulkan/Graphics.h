@@ -181,6 +181,24 @@ struct OptionalDeviceExtensions
 
 	// VK_EXT_full_screen_exclusive
 	bool fullscreenExclusive = false;
+
+	// Hardware ray tracing, as the ray QUERY subset: acceleration structures
+	// usable from an ordinary compute or fragment shader, with no ray tracing
+	// pipeline, no shader binding table and no new shader stages. That is the
+	// tractable half of RT for an engine shaped like this one.
+	//
+	// All four are enabled together or not at all. VK_KHR_acceleration_structure
+	// requires deferred_host_operations and buffer_device_address, and ray_query
+	// is useless without an acceleration structure to query.
+	bool deferredHostOperations = false;
+	bool bufferDeviceAddress = false;
+	bool accelerationStructure = false;
+	bool rayQuery = false;
+
+	// True only when all four above are on AND the device reported the matching
+	// feature bits. Checked by everything downstream, so no other code has to
+	// know what the dependency chain was.
+	bool rayQueryUsable = false;
 };
 
 struct OptionalDeviceFeatures
@@ -246,6 +264,8 @@ public:
 	love::graphics::Texture *newTexture(const love::graphics::Texture::Settings &settings, const love::graphics::Texture::Slices *data) override;
 	love::graphics::Texture *newTextureView(love::graphics::Texture *base, const Texture::ViewSettings &viewsettings) override;
 	love::graphics::Buffer *newBuffer(const love::graphics::Buffer::Settings &settings, const std::vector<love::graphics::Buffer::DataDeclaration>& format, const void *data, size_t size, size_t arraylength) override;
+	love::graphics::AccelerationStructure *newAccelerationStructure(const love::graphics::AccelerationStructure::Settings &settings, const std::vector<love::graphics::AccelerationStructure::Geometry> &geometries) override;
+	love::graphics::AccelerationStructure *newAccelerationStructure(const love::graphics::AccelerationStructure::Settings &settings, const std::vector<love::graphics::AccelerationStructure::Instance> &instances) override;
 	graphics::GraphicsReadback *newReadbackInternal(ReadbackMethod method, love::graphics::Buffer *buffer, size_t offset, size_t size, data::ByteData *dest, size_t destoffset) override;
 	graphics::GraphicsReadback *newReadbackInternal(ReadbackMethod method, love::graphics::Texture *texture, int slice, int mipmap, const Rect &rect, image::ImageData *dest, int destx, int desty) override;
 	void clear(OptionalColorD color, OptionalInt stencil, OptionalDouble depth) override;
@@ -279,12 +299,17 @@ public:
 
 	VkDevice getDevice() const;
 	VmaAllocator getVmaAllocator() const;
+
+	// Whether acceleration structures and ray queries are usable. Read by
+	// Buffer, which has to decide at creation whether to ask for a device
+	// address, and by the acceleration structure factories.
+	bool isRayQuerySupported() const { return optionalDeviceExtensions.rayQueryUsable; }
 	VkCommandBuffer getCommandBufferForDataTransfer();
 	void queueCleanUp(std::function<void()> cleanUp);
 	void addReadbackCallback(std::function<void()> callback);
 	StrongRef<image::ImageData> submitGpuCommands(SubmitMode);
 	VkSampler getCachedSampler(const SamplerState &sampler);
-	SharedDescriptorPools *acquireDescriptorPools(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers);
+	SharedDescriptorPools *acquireDescriptorPools(int dynamicUniformBuffers, int sampledTextures, int storageTextures, int texelBuffers, int storageBuffers, int accelerationStructures);
 	void releaseDescriptorPools(SharedDescriptorPools *pools);
 	graphics::Shader::BuiltinUniformData getCurrentBuiltinUniformData();
 	const OptionalDeviceExtensions &getEnabledOptionalDeviceExtensions() const;
@@ -429,6 +454,10 @@ private:
 	bool windowIsFullscreenExclusive = false;
 	bool transitionColorDepthLayouts = false;
 	VmaAllocator vmaAllocator = VK_NULL_HANDLE;
+
+	// THROWAWAY: only the ray query spike reads these. See RTSpike.h.
+	uint32_t spikeQueueFamilyIndex = 0;
+	bool spikeDone = false;
 	StrongRef<love::graphics::Buffer> defaultVertexBuffer;
 	StrongRef<StreamBuffer> localUniformBuffer;
 	// functions that need to be called to cleanup objects that were needed for rendering a frame.
